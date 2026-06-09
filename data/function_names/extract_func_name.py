@@ -2,9 +2,9 @@ import csv
 import os
 
 # 输入文件路径
-input_csv = '/Users/mycp/PycharmProjects/pythonProject/DSFDetect/data/results/stage1/log/wolfssl/vulnerable_functions_summary.csv'
+input_csv = '/Users/mycp/PycharmProjects/pythonProject/AutoSFinder/data/results/stage1/log/wolfssl/vulnerable_functions_summary.csv'
 # 输出文件路径
-output_txt = '/Users/mycp/PycharmProjects/pythonProject/DSFDetect/data/function_names/wolfssl_func_name.txt'
+output_txt = '/Users/mycp/PycharmProjects/pythonProject/AutoSFinder/data/function_names/wolfssl_func_name.txt'
 
 # 确保输出目录存在
 os.makedirs(os.path.dirname(output_txt), exist_ok=True)
@@ -30,7 +30,7 @@ except Exception as e:
 
 '''去重'''
 # 输入/输出文件路径（相同文件）
-file_path = '/Users/mycp/PycharmProjects/pythonProject/DSFDetect/data/function_names/wolfssl_func_name.txt'
+file_path = '/Users/mycp/PycharmProjects/pythonProject/AutoSFinder/data/function_names/wolfssl_func_name.txt'
 
 try:
     # 1. 读取所有函数名

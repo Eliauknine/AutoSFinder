@@ -1,8 +1,11 @@
 """
 Stage 1: Sensitive Function Extraction
 
-Uses GPT to analyze documentation and extract potentially vulnerable functions,
-classifying them as Source, Sink, or Inter_procedural_API.
+Supports two approaches:
+1. Legacy: GPT-based extraction from developer documentation (extract_functions_from_docs)
+2. RAG-enhanced: Knowledge-augmented extraction from source code (extract_functions_with_rag)
+
+Both classify functions as Source, Sink, or Inter_procedural_API.
 """
 import json
 import logging
@@ -143,3 +146,72 @@ def _parse_response(response_text):
     except json.JSONDecodeError as e:
         logging.error(f"JSON parse failed: {e}")
         return []
+
+
+# =============================================================================
+# RAG-Enhanced Extraction Entry Point
+# =============================================================================
+
+def extract_functions_with_rag(
+    target_source_dir: str,
+    output_dir: str,
+    model: str = None,
+    enable_maintenance: bool = False,
+    file_extensions: list = None,
+) -> str:
+    """Run RAG-enhanced sensitive function extraction on a target codebase.
+
+    This is the primary RAG entry point for Stage 1. It parses the target
+    project's source code, retrieves relevant sensitive function knowledge
+    from the offline knowledge base, and uses LLM reasoning with knowledge
+    context to classify each function.
+
+    Args:
+        target_source_dir: Path to the target project's source code root.
+        output_dir: Directory to save results (CSV + raw responses).
+        model: LLM model to use (default: from config).
+        enable_maintenance: If True, run dynamic KB maintenance on results.
+        file_extensions: Optional override for source file extensions.
+
+    Returns:
+        Path to the generated vulnerable_functions_summary.csv.
+    """
+    from src.rag import RAGPipeline
+
+    pipeline = RAGPipeline(model=model)
+    results = pipeline.run(
+        target_source_dir=target_source_dir,
+        enable_maintenance=enable_maintenance,
+        file_extensions=file_extensions,
+    )
+
+    # Save results in the existing Stage 1 output format
+    summary_path = pipeline.save_results(results, output_dir)
+
+    # Also save raw responses for auditability
+    output_dir = Path(output_dir)
+    for i, result in enumerate(results):
+        raw_file = output_dir / f"rag_response_{i}.txt"
+        with open(raw_file, "w", encoding="utf-8") as f:
+            f.write(f"Function: {result.function_name}\n")
+            f.write(f"Is Sensitive: {result.is_sensitive}\n")
+            f.write(f"Taint Role: {result.taint_role}\n")
+            f.write(f"Confidence: {result.confidence_score}\n")
+            f.write(f"Reasoning: {result.reasoning}\n")
+            f.write(f"\n--- Raw LLM Response ---\n")
+            f.write(result.raw_response)
+
+    # Log summary statistics
+    sensitive_count = sum(1 for r in results if r.is_sensitive)
+    role_counts = {"Source": 0, "Sink": 0, "Inter_procedural_API": 0}
+    for r in results:
+        if r.is_sensitive and r.taint_role in role_counts:
+            role_counts[r.taint_role] += 1
+
+    logging.info(
+        f"RAG Stage 1 complete: {sensitive_count}/{len(results)} functions "
+        f"identified as sensitive"
+    )
+    logging.info(f"Taint role distribution: {role_counts}")
+
+    return str(summary_path)

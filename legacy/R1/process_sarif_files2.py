@@ -45,7 +45,7 @@ def process_sarif_file(sarif_path, function_data):
 
 def main():
     # 设置路径
-    csv_path = "/Users/mycp/PycharmProjects/pythonProject/DSFDetect/data/groundtruths/imagemagick_functions_gt.csv"
+    csv_path = "/Users/mycp/PycharmProjects/pythonProject/AutoSFinder/data/groundtruths/imagemagick_functions_gt.csv"
     sarif_dir = "/Users/mycp/CodeQL/7.13/imagemagic"  # sarif文件所在目录
     output_dir = os.path.join(os.path.dirname(__file__), "sarif_results")
     

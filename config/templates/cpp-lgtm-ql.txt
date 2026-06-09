@@ -1,4 +1,4 @@
-/Users/mycp/opt/anaconda3/envs/DSFDetect/bin/python /Users/mycp/PycharmProjects/pythonProject/DSFDetect/codeql_query_runner.py
+/Users/mycp/opt/anaconda3/envs/AutoSFinder/bin/python /Users/mycp/PycharmProjects/pythonProject/AutoSFinder/codeql_query_runner.py
 Running queries.
 Compiling query plan for /Users/mycp/CodeQL/codeql-repo/codeql-main/cpp/ql/src/Documentation/FixmeComments.ql.
 [1/104] Found in cache: /Users/mycp/CodeQL/codeql-repo/codeql-main/cpp/ql/src/Documentation/FixmeComments.ql.

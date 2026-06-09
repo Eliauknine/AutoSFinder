@@ -30,7 +30,7 @@ def process_markdown_to_csv(input_md, output_csv):
 
 if __name__ == '__main__':
     # 可替换的输入文件路径
-    input_md = 'DSFDetectData/libraw_doc/API-overview-eng.md'  # 替换为您需要的md文件
+    input_md = 'AutoSFinderData/libraw_doc/API-overview-eng.md'  # 替换为您需要的md文件
     output_csv = 'data/input_docs/libraw_doc_input.csv'  # 固定输出路径
 
     process_markdown_to_csv(input_md, output_csv)

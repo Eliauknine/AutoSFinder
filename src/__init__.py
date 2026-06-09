@@ -1,1 +1,1 @@
-# DSFDetect - Sensitive Function Detection Framework
+# AutoSFinder - Sensitive Function Detection Framework

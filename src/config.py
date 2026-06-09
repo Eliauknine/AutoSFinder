@@ -1,5 +1,5 @@
 """
-DSFDetect centralized configuration.
+AutoSFinder centralized configuration.
 
 All paths, API keys, and tunable parameters are managed here.
 Sensitive values are read from environment variables with fallback defaults.
@@ -44,6 +44,26 @@ CODEQL_DATABASES = {
 
 # ---- Supported projects ----
 PROJECTS = ["imagemagick", "libraw", "libtiff", "wolfssl"]
+
+# ---- Elasticsearch ----
+ES_HOST = os.environ.get("ES_HOST", "http://localhost:9200")
+ES_INDEX = os.environ.get("ES_INDEX", "sensitive_functions")
+ES_USERNAME = os.environ.get("ES_USERNAME", "")
+ES_PASSWORD = os.environ.get("ES_PASSWORD", "")
+
+# ---- Embedding ----
+EMBEDDING_PROVIDER = os.environ.get("EMBEDDING_PROVIDER", "sentence-transformers")
+EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+
+# ---- RAG ----
+RAG_TOP_K = int(os.environ.get("RAG_TOP_K", "3"))
+KB_BUFFER_DIR = DATA_DIR / "kb_buffer"
+
+# ---- Knowledge Base Maintenance ----
+KB_WEIGHT_STATIC = float(os.environ.get("KB_WEIGHT_STATIC", "0.4"))
+KB_WEIGHT_LLM = float(os.environ.get("KB_WEIGHT_LLM", "0.6"))
+KB_THRESHOLD_AUTO = float(os.environ.get("KB_THRESHOLD_AUTO", "0.85"))
+KB_THRESHOLD_FILTER = float(os.environ.get("KB_THRESHOLD_FILTER", "0.6"))
 
 # ---- Output ----
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "results"

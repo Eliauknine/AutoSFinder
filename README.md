@@ -1,18 +1,18 @@
-# DSFDetect
+# AutoSFinder
 
-> **D**etection of **S**ensitive **F**unctions via LLM-Assisted **D**ata-Flow Analysis for C/C++ Libraries
+> **Auto**mated **S**ensitive **F**unction **Finder** — RAG-Enhanced LLM + CodeQL Data-Flow Analysis for C/C++ Libraries
 
-A framework that combines Large Language Models (GPT) with CodeQL static analysis to automatically identify security-sensitive functions, construct taint analysis specifications, and detect vulnerabilities in C/C++ open-source libraries.
+A framework that combines **Retrieval-Augmented Generation** (RAG) with Large Language Models and CodeQL static analysis to automatically identify security-sensitive functions, construct taint analysis specifications, and detect vulnerabilities in C/C++ open-source libraries.
 
 ---
 
 ## Table of Contents
 
 - [Overview](#overview)
-- [Motivation & Background](#motivation--background)
 - [System Architecture](#system-architecture)
-  - [Stage 1: Sensitive Function Extraction](#stage-1-sensitive-function-extraction)
-  - [Stage 2: Taint Specification Extraction](#stage-2-taint-specification-extraction)
+  - [Phase 0: Offline Knowledge Base Construction](#phase-0-offline-knowledge-base-construction)
+  - [Phase 1: RAG-Enhanced Sensitive Function Extraction](#phase-1-rag-enhanced-sensitive-function-extraction)
+  - [Stage 2: Taint Specification Generation](#stage-2-taint-specification-generation)
   - [Stage 3: Vulnerability Detection](#stage-3-vulnerability-detection)
 - [Project Structure](#project-structure)
 - [Installation & Setup](#installation--setup)
@@ -20,17 +20,16 @@ A framework that combines Large Language Models (GPT) with CodeQL static analysi
   - [Installation](#installation)
   - [Configuration](#configuration)
 - [Usage Guide](#usage-guide)
-  - [Quick Start: Running the Full Pipeline](#quick-start-running-the-full-pipeline)
-  - [Stage-by-Stage Usage](#stage-by-stage-usage)
-    - [Stage 1: Extract Sensitive Functions](#stage-1-extract-sensitive-functions)
-    - [Stage 2: Generate Taint Specifications](#stage-2-generate-taint-specifications)
-    - [Stage 3: Vulnerability Detection with CodeQL](#stage-3-vulnerability-detection-with-codeql)
+  - [Quick Start: RAG Pipeline](#quick-start-rag-pipeline)
+  - [Legacy Doc-Based Pipeline](#legacy-doc-based-pipeline)
+  - [Knowledge Base Maintenance](#knowledge-base-maintenance)
   - [Utility Functions](#utility-functions)
 - [Module Reference](#module-reference)
-  - [`src/codeql/` — CodeQL Integration](#srccodeql----codeql-integration)
+  - [`src/rag/` — RAG Pipeline (NEW)](#srcrag----rag-pipeline-new)
   - [`src/llm/` — LLM Integration](#srcllm----llm-integration)
   - [`src/stage1_extract/` — Function Extraction](#srcstage1_extract----function-extraction)
   - [`src/stage2_specification/` — Specification Generation](#srcstage2_specification----specification-generation)
+  - [`src/codeql/` — CodeQL Integration](#srccodeql----codeql-integration)
   - [`src/utils/` — Shared Utilities](#srcutils----shared-utilities)
 - [Data Formats](#data-formats)
 - [Supported Target Projects](#supported-target-projects)
@@ -46,128 +45,155 @@ Traditional taint analysis faces two significant challenges:
 1. **Sensitive functions are hard to identify** — manually labeling which functions act as data sources, sinks, or propagation points is labor-intensive and error-prone.
 2. **LLM-generated specifications have accuracy gaps** — raw GPT outputs often contain formatting errors, hallucinated function names, and incorrect parameter mappings.
 
-DSFDetect addresses both problems by integrating LLM-based semantic understanding with CodeQL's precise data-flow analysis. The system:
+AutoSFinder addresses both problems by integrating **RAG-enhanced semantic understanding** with **CodeQL's precise data-flow analysis**. The key innovation is the combination of:
 
-- Converts developer documentation into structured prompts for GPT
-- Uses GPT to extract potentially vulnerable functions and classify their taint roles (Source / Sink / Inter_procedural_API)
-- Generates CodeQL-compatible data-flow model specifications in YAML format
-- Applies those models through CodeQL to perform taint tracking and vulnerability detection
-- Validates results against groundtruth datasets
+- An **offline sensitive function knowledge base** built from known vulnerable functions (code bodies + developer documentation), with semantic abstraction and vector embedding
+- **LangChain-based RAG pipeline** that retrieves Top-K semantically similar sensitive function knowledge from the knowledge base
+- **Knowledge-enhanced LLM reasoning** that judges each target function's sensitivity with retrieved context
+- **CodeQL taint analysis** that applies generated data-flow models to detect vulnerabilities
 
 **Supported target libraries:** ImageMagick, LibRaw, LibTIFF, WolfSSL
 
 ---
 
-## Motivation & Background
-
-In CodeQL-based taint analysis, the precision of the analysis depends heavily on the quality of **data-flow models** — definitions that tell the engine which functions introduce untrusted data (sources), which functions consume data dangerously (sinks), and which functions propagate taint from input to output (summaries). Writing these models manually requires deep knowledge of each library's API, which does not scale.
-
-DSFDetect automates model construction in three phases:
-
-1. **Pre-processing**: Developer documentation is converted to Markdown and split into chunks optimized for GPT's context window. CodeQL databases are built from project source code, providing AST (Abstract Syntax Tree), CFG (Control-Flow Graph), and DFG (Data-Flow Graph) information. Redundant content is cleaned to ensure input quality.
-
-2. **LLM-powered extraction**: Chunked documentation is fed into carefully designed prompts that instruct GPT to identify sensitive functions and determine their taint roles. This approach improves coverage compared to rule-based or manual annotation methods, and adapts better across different projects.
-
-3. **Static analysis integration**: The extracted specifications are converted to CodeQL model packs, integrated into the taint analysis library, and evaluated using CodeQL test suites to assess detection capability.
-
----
-
 ## System Architecture
 
+The system operates in **two phases** (offline and online) across **three stages**:
+
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        DATA FLOW                               │
-│                                                                 │
-│  Developer Docs ──→ Stage 1 ──→ Stage 2 ──→ Stage 3 ──→ Report │
-│  (Markdown/CSV)     (GPT)       (GPT+QL)    (CodeQL)            │
-│                                                                 │
-│  CodeQL DB ────────────────────→ Stage 2 ──→ Stage 3           │
-│  (AST/CFG/DFG)                    (Specs)     (Detection)        │
-└─────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                           OFFLINE PHASE                                       │
+│                                                                               │
+│  Groundtruth Data ─┬─→ Doc Semantic ─→ Abstract ─→ Embed ─┐                   │
+│  (function_name,   │   Extraction                            │                   │
+│   file_name,       │                                          ├─→ Elasticsearch │
+│   code_dir)        ├─→ Code Behavior ─→ Abstract ─→ Embed ─┘   Knowledge Base  │
+│                       Semantic Extraction                                       │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                          │
+┌─────────────────────────────────────────┼──────────────────────────────────────┐
+│                           ONLINE PHASE  │                                      │
+│                                          │                                      │
+│  Target Project ──→ Parse ──→ Query ──→ Retrieve ──→ LLM ──→ Stage 2 ──→      │
+│  (source code)      Functions  Builder   Top-K        Judge   Spec Gen    CodeQL│
+│                                        Knowledge                          Detect│
+│                                          │                                      │
+│  ┌── Stage 1 (RAG) ──────────────────┐  │  ┌── Stage 2 ──┐  ┌── Stage 3 ──┐  │
+│  │ LangChain RunnableSequence Chain:  │  │  │ GPT + QL    │  │ CodeQL      │  │
+│  │ parse → query → retrieve → judge   │  │  │ YAML models │  │ SARIF/CSV   │  │
+│  └────────────────────────────────────┘  │  └─────────────┘  └─────────────┘  │
+│                                          │                                      │
+│  ┌── Knowledge Maintenance (dynamic) ──┐│                                      │
+│  │ S = 0.4*Cstatic + 0.6*Cllm          ││                                      │
+│  │ S>0.85 → auto-add │ 0.6-0.85 →      ││                                      │
+│  │ buffer │ <0.6 → filter              ││                                      │
+│  └──────────────────────────────────────┘│                                      │
+└──────────────────────────────────────────┴─────────────────────────────────────┘
 ```
 
-### Stage 1: Sensitive Function Extraction
+### Phase 0: Offline Knowledge Base Construction
 
-**Goal:** Automatically identify security-sensitive functions from developer documentation and classify them by taint role.
+Before the main pipeline runs, an **offline knowledge base** of known sensitive functions is built:
 
-**Input:**
-- CSV files containing document snippets (`content` column), one row per chunk of documentation
+1. **Document Semantic Extraction** — LLM extracts functional intent from developer docs, focusing on: permission checks, encryption operations, resource interactions, untrusted input handling
+2. **Code Behavior Semantic Extraction** — LLM extracts behavioral features from function definition bodies: security-sensitive API calls, conditional checks, state modifications, data flow patterns, memory/IO operations
+3. **Semantic Abstraction** — Concrete details (variable names, local helpers, specific API names) are mapped to generic behavioral patterns, so knowledge remains reusable across different projects and coding styles
+4. **Fusion** — Code and doc semantics are matched by function name and merged into combined multi-view representations
+5. **Vector Embedding** — Abstracted semantic texts are embedded into dense vectors (384-dim, all-MiniLM-L6-v2 or OpenAI)
+6. **Storage** — Vectors and metadata are stored in **Elasticsearch** with kNN cosine similarity support
 
-**Process:**
-1. Each document snippet is embedded into a structured prompt template (`STAGE1_EXTRACT_FUNCTIONS`)
-2. GPT is queried with JSON mode enabled, requesting a structured output listing all vulnerable functions
-3. The raw GPT response is saved to disk for auditability and parsed for function names and taint roles
-4. Results are aggregated into a summary CSV (`vulnerable_functions_summary.csv`)
+**Key module:** [`src/rag/knowledge_base.py`](src/rag/knowledge_base.py)
 
-**Roles assigned:**
+### Phase 1: RAG-Enhanced Sensitive Function Extraction
 
-| Role | Description | Example |
-|------|-------------|---------|
-| `Source` | Introduces untrusted data into the program | `recv()`, `fread()`, `scanf()` |
-| `Sink` | Consumes data in a security-sensitive way | `system()`, `fwrite()`, `send()` |
-| `Inter_procedural_API` | Processes data between sources and sinks | Transformation / processing functions |
+The core innovation — combining retrieval with LLM reasoning:
 
-**Output:** `vulnerable_functions_summary.csv` with columns: `doc_index`, `function_name`, `taint_role`, `reason`, `source_text`
+1. **Project Parsing** — Exhaustively parses all C/C++ source files to extract every function's name and complete definition body (no pre-filtering)
+2. **Query Building** — LLM generates a lightweight functional summary for each function, then combines it with the function name and key code snippets into a retrieval query
+3. **Knowledge Retrieval** — Each query is embedded and a kNN search against the Elasticsearch knowledge base returns the Top-3 most semantically similar known sensitive function entries
+4. **LLM Judgment** — The function code is fed into the LLM together with the Top-3 retrieved knowledge entries. The LLM performs multi-level semantic alignment, compares behavioral patterns, and outputs a structured sensitivity judgment with reasoning
 
-**Key module:** [`src/stage1_extract/extractor.py`](src/stage1_extract/extractor.py)
+The entire process is orchestrated as a **LangChain `RunnableSequence` chain** using the `|` operator:
 
----
+```python
+chain = (
+    parse_source        # Step 1: Extract function definitions
+    | build_queries     # Step 2: LLM-generated retrieval queries
+    | retrieve_knowledge # Step 3: ES kNN vector search
+    | llm_judge          # Step 4: Knowledge-enhanced LLM judgment
+    | knowledge_maintain # Step 5: Dynamic KB maintenance (optional)
+)
+```
 
-### Stage 2: Taint Specification Extraction
+The chain supports `.invoke()`, `.batch()`, `.ainvoke()`, `.stream()`, and `.get_graph()` (chain visualization).
+
+**Key module:** [`src/rag/langchain_pipeline.py`](src/rag/langchain_pipeline.py)
+
+### Stage 2: Taint Specification Generation
 
 **Goal:** Generate CodeQL-compatible data-flow model specifications (sourceModel, sinkModel, summaryModel) with accurate parameter mappings.
 
-**Input:**
-- CSV from Stage 1 containing function names and file locations
-- CodeQL database information (AST, CFG, DFG) providing namespace, parameter behavior, call relationships, and return value semantics
+**Input:** Sensitivity results from Phase 1 (CSV or `SensitivityResult` objects).
 
 **Process:**
-1. Functions from Stage 1 are deduplicated by name
-2. Each function is embedded into the `STAGE2_TAINT_SPEC` prompt, which instructs GPT to:
-   - Classify the function as sourceModel, sinkModel, and/or summaryModel
-   - Fill in precise data-flow parameter positions (e.g., `Argument[*0]`, `Argument[*1]`, `ReturnValue`)
-   - Separate namespace from function name (e.g., `Magick::Image::gaussianBlurChannel` → namespace `Magick::Image`, function `gaussianBlurChannel`)
+1. Sensitive functions are deduplicated by name
+2. Each function is embedded into the `STAGE2_TAINT_SPEC` prompt, which instructs GPT to classify the function and fill in precise data-flow parameter positions
 3. GPT outputs YAML data lines, which are classified by model type
-4. Three YAML files are generated per project: `{project}_source.yml`, `{project}_sink.yml`, `{project}_summary.yml`
-
-**Output:** Three YAML model files in CodeQL's custom-models format for direct integration into taint analysis.
+4. Three YAML files are generated: `{project}_source.yml`, `{project}_sink.yml`, `{project}_summary.yml`
 
 **Key module:** [`src/stage2_specification/spec_generator.py`](src/stage2_specification/spec_generator.py)
-
----
 
 ### Stage 3: Vulnerability Detection
 
 **Goal:** Apply generated taint specifications through CodeQL and evaluate detection capability.
 
-**Input:**
-- CodeQL model YAML files from Stage 2
-- CodeQL databases for target projects
-- Groundtruth datasets for validation
-
 **Process:**
 1. Generated YAML models are integrated into CodeQL's model packs
-2. CodeQL queries (pre-built templates or generated queries) are executed against project databases
-3. Results are collected as SARIF files
-4. SARIF results are parsed to count function presence (`is_present`) and matched against groundtruth
-5. Summary statistics are computed across all queries for ranking and evaluation
+2. CodeQL queries are executed against project databases
+3. Results are collected as SARIF files and parsed
+4. Summary statistics are computed for evaluation
 
-**Output:** SARIF result files, per-query CSVs, and aggregated function-level summary CSVs.
+**Key modules:** [`src/codeql/runner.py`](src/codeql/runner.py), [`src/utils/sarif_utils.py`](src/utils/sarif_utils.py)
 
-**Key modules:**
-- [`src/codeql/runner.py`](src/codeql/runner.py) — CodeQL query execution
-- [`src/utils/sarif_utils.py`](src/utils/sarif_utils.py) — SARIF parsing and result aggregation
+### Dynamic Knowledge Base Maintenance
+
+The system implements closed-loop quality control (Section 4.3.4):
+
+- **Weighted Scoring:** `S = 0.4 × C_static + 0.6 × C_llm`
+- **Auto-add:** `S > 0.85` → directly indexed into ES knowledge base
+- **Buffer:** `0.6 ≤ S ≤ 0.85` → written to review CSV for manual confirmation
+- **Filter:** `S < 0.6` → rejected as noise
+
+This prevents "echo chamber" effects by combining static code analysis signals with LLM reasoning confidence.
+
+**Key module:** [`src/rag/knowledge_maintainer.py`](src/rag/knowledge_maintainer.py)
 
 ---
 
 ## Project Structure
 
 ```
-DSFDetect/
+AutoSFinder/
 │
 ├── src/                                   # Core Python source code
 │   ├── __init__.py                        # Package marker
-│   ├── config.py                          # Centralized configuration management
+│   ├── config.py                          # Centralized configuration
+│   │
+│   ├── rag/                               # ★ RAG pipeline (NEW)
+│   │   ├── __init__.py                    # Public API exports
+│   │   ├── embedder.py                    # Embedding model (sentence-transformers / OpenAI)
+│   │   ├── retriever.py                   # Elasticsearch kNN vector search
+│   │   ├── knowledge_base.py              # Offline KB builder (Phase 0)
+│   │   ├── project_parser.py              # C/C++ function definition extraction
+│   │   ├── query_builder.py               # LLM-enhanced retrieval query generation
+│   │   ├── sensitive_extractor.py         # RAG-enhanced sensitivity judgment
+│   │   ├── knowledge_maintainer.py        # Dynamic KB maintenance (weighted scoring)
+│   │   └── langchain_pipeline.py          # LangChain RunnableSequence orchestration
+│   │
+│   ├── llm/                               # Large Language Model integration
+│   │   ├── __init__.py
+│   │   ├── client.py                      # OpenAI API wrapper
+│   │   └── prompts.py                     # All prompt templates (10 total)
 │   │
 │   ├── codeql/                            # CodeQL integration layer
 │   │   ├── __init__.py
@@ -175,21 +201,16 @@ DSFDetect/
 │   │   ├── runner.py                      # Query execution (single, batch, multi-DB)
 │   │   └── yaml_builder.py                # YAML model file generation & modification
 │   │
-│   ├── llm/                               # Large Language Model integration
+│   ├── stage1_extract/                    # Stage 1: Function Extraction
 │   │   ├── __init__.py
-│   │   ├── client.py                      # OpenAI API wrapper
-│   │   └── prompts.py                     # All prompt templates (centralized)
+│   │   └── extractor.py                   # Doc-based + RAG-based extraction entry points
 │   │
-│   ├── stage1_extract/                    # Stage 1: Sensitive Function Extraction
+│   ├── stage2_specification/              # Stage 2: Taint Specification Gen
 │   │   ├── __init__.py
-│   │   └── extractor.py                   # GPT-based function extraction from docs
-│   │
-│   ├── stage2_specification/              # Stage 2: Taint Specification Generation
-│   │   ├── __init__.py
-│   │   ├── spec_generator.py              # GPT-based taint spec generation
+│   │   ├── spec_generator.py              # GPT-based YAML spec generation
 │   │   └── ql_generator.py                # CodeQL query file generation
 │   │
-│   ├── stage3_detect/                     # Stage 3: Vulnerability Detection
+│   ├── stage3_detect/                     # Stage 3: Detection
 │   │   └── __init__.py
 │   │
 │   └── utils/                             # Shared utility modules
@@ -199,72 +220,20 @@ DSFDetect/
 │
 ├── config/                                # Configuration files
 │   ├── models/                            # CodeQL data-flow model YAML files
-│   │   ├── imagemagick_source.yml
-│   │   ├── imagemagick_sink.yml
-│   │   ├── imagemagick_summary.yml
-│   │   ├── imagemagick_source.modified.yml
-│   │   ├── custom-models1.yml
-│   │   └── ...
-│   │
 │   └── templates/                         # QL template files
-│       └── cpp-lgtm-ql.txt
 │
-├── data/                                  # Data files (read/write)
-│   ├── function_names/                    # Function name lists per target library
-│   │   ├── imagemagic_func_name.txt
-│   │   ├── libraw_func_name.txt
-│   │   ├── libtiff_func_name.txt
-│   │   └── wolfssl_func_name.txt
-│   │
-│   ├── groundtruths/                      # Ground truth data for result validation
-│   │   ├── imagemagick_functions_gt.csv
-│   │   ├── libraw_functions_gt.csv
-│   │   ├── libtiff_functions_gt.csv
-│   │   ├── wolfssl_functions_gt.csv
-│   │   └── *_gt_all.csv                   # Full groundtruth variants
-│   │
-│   ├── input_docs/                        # Input documentation (CSV with 'content' column)
-│   │   └── *_doc_input.csv
-│   │
-│   ├── docs/                              # Reference documentation (per library)
-│   │   ├── imageMagick/
-│   │   ├── libraw/
-│   │   └── libtiff/
-│   │
-│   └── results/                           # Pipeline results (organized by stage)
-│       ├── stage1/                        # GPT raw responses + summary CSVs
-│       │   └── <project>/                 # llm_response_*.txt, vulnerable_functions_summary.csv
-│       ├── stage2/                        # SARIF results + extracted specifications
-│       │   ├── sarif/
-│       │   └── extracted/
-│       └── stage3/                        # Path search + detection results
-│           ├── path_search/
-│           └── detect/
+├── data/                                  # Data files
+│   ├── function_names/                    # Function name lists per library
+│   ├── groundtruths/                      # Ground truth datasets
+│   ├── input_docs/                        # Input documentation CSVs
+│   ├── docs/                              # Reference documentation
+│   ├── results/                           # Pipeline output (stage1/stage2/stage3)
+│   └── kb_buffer/                         # KB maintenance review buffer
 │
-├── queries/                               # Generated CodeQL query (.ql) files
-│   ├── imagemagick/
-│   ├── libraw/
-│   ├── libtiff/
-│   ├── wolfssl/
-│   ├── path_queries/                      # Path-problem query variants
-│   ├── generated/                         # Auto-generated queries
-│   └── ...
-│
+├── queries/                               # Generated CodeQL query files
 ├── scripts/                               # Standalone utility scripts (legacy)
-│   ├── sensitive_func_judge.py            # Original Stage 1 script
-│   ├── judge.py                           # Original Stage 2 script
-│   ├── generate_ql_files.py               # QL file generation utility
-│   ├── ymlCreate.py                       # YAML creation utility
-│   ├── modify_yaml.py                     # YAML modification utility
-│   └── test.py                            # Miscellaneous data analysis snippets
-│
-├── legacy/                                # Original R1/R2/R3 iteration code (preserved)
-│   ├── R1/                                # Iteration 1: Function extraction
-│   ├── R2/                                # Iteration 2: Specification refinement
-│   └── R3/                                # Iteration 3: Detection phase
-│
+├── legacy/                                # R1/R2/R3 iteration code (preserved)
 ├── third_party/                           # Third-party source code
-│   └── ImageMagick-7.0.1-0/               # ImageMagick reference source
 │
 ├── .env.example                           # Environment variable template
 ├── requirements.txt                       # Python dependencies
@@ -283,50 +252,71 @@ DSFDetect/
 | CodeQL CLI | Stages 2 & 3 | [github/github-codeql](https://github.com/github/codeql) |
 | CodeQL C/C++ libraries | Stages 2 & 3 | Included with CodeQL repository |
 | CodeQL databases | Stages 2 & 3 | One per target project (pre-built) |
-| OpenAI API access | Stages 1 & 2 | Or any compatible API endpoint |
+| OpenAI API access | All LLM calls | Or any compatible API endpoint |
+| **Elasticsearch 8.x** | RAG knowledge base | Vector storage + kNN search |
+| **sentence-transformers** | RAG embedding | Or use OpenAI embeddings |
 
 ### Installation
 
 ```bash
 # 1. Navigate to the project directory
-cd DSFDetect
+cd AutoSFinder
 
 # 2. Install Python dependencies
 pip install -r requirements.txt
 
-# 3. Create your environment configuration
+# 3. Install and start Elasticsearch (macOS)
+brew install elasticsearch
+elasticsearch
+
+# Or with Docker:
+# docker run -d -p 9200:9200 -e "discovery.type=single-node" elasticsearch:8.12.0
+
+# 4. Create your environment configuration
 cp .env.example .env
 
-# 4. Edit .env with your actual values
+# 5. Edit .env with your actual values
 #    - Set your OpenAI API key
 #    - Set CodeQL CLI and database paths
+#    - Configure Elasticsearch host
 ```
 
 ### Configuration
 
-All configuration is managed through environment variables (loaded via `.env`) and centralized in [`src/config.py`](src/config.py).
+All configuration is managed through environment variables and centralized in [`src/config.py`](src/config.py).
 
-**Environment Variables (`.env`):**
+**Core Environment Variables (`.env`):**
 
 ```bash
-# CodeQL CLI executable path
+# CodeQL
 CODEQL_CLI=/path/to/codeql
-
-# Directory containing CodeQL databases
 CODEQL_DB_DIR=/path/to/codeql-databases
-
-# CodeQL repository root
 CODEQL_REPO_DIR=/path/to/codeql-repo
 
-# OpenAI API configuration
+# OpenAI / LLM
 OPENAI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxx
-OPENAI_BASE_URL=https://api.openai.com/v1/    # Default: OpenAI; change for proxy endpoints
-LLM_MODEL=gpt-3.5-turbo                       # Default model for all stages
+OPENAI_BASE_URL=https://api.openai.com/v1/
+LLM_MODEL=gpt-3.5-turbo
+
+# Elasticsearch
+ES_HOST=http://localhost:9200
+ES_INDEX=sensitive_functions
+
+# Embedding
+EMBEDDING_PROVIDER=sentence-transformers   # or "openai"
+EMBEDDING_MODEL=all-MiniLM-L6-v2
+
+# RAG
+RAG_TOP_K=3
+
+# Knowledge Base Maintenance (optional tuning)
+# KB_WEIGHT_STATIC=0.4
+# KB_WEIGHT_LLM=0.6
+# KB_THRESHOLD_AUTO=0.85
+# KB_THRESHOLD_FILTER=0.6
 ```
 
 **CodeQL Database Naming:**
-
-The system expects databases to be organized as follows under `CODEQL_DB_DIR`:
 
 | Project | Database Directory | Config Key |
 |---------|-------------------|-------------|
@@ -335,186 +325,126 @@ The system expects databases to be organized as follows under `CODEQL_DB_DIR`:
 | LibTIFF | `libtiff-db` | `libtiff` |
 | WolfSSL | `wolfssl-db` | `wolfssl` |
 
-These mappings are defined in `src/config.py` → `CODEQL_DATABASES` and can be customized.
-
 ---
 
 ## Usage Guide
 
-### Quick Start: Running the Full Pipeline
+### Quick Start: RAG Pipeline
 
-The following example demonstrates the complete workflow for ImageMagick:
+The recommended way to run Stage 1 using the new RAG-enhanced pipeline:
+
+```python
+from src.rag import RAGPipeline, KnowledgeBaseBuilder
+
+# ===== Phase 0: Build the offline knowledge base =====
+embedder = EmbeddingModel()
+retriever = ElasticsearchRetriever()
+builder = KnowledgeBaseBuilder(embedder, retriever, model="gpt-4o-mini")
+
+builder.build(
+    input_csv="data/groundtruths/imagemagick_functions_gt.csv",
+    source_code_dir="third_party/ImageMagick-7.0.1-0/",
+    doc_csv="data/input_docs/imagemagick_doc_input.csv",
+    project="ImageMagick",
+)
+
+# ===== Phase 1: RAG-enhanced sensitive function extraction =====
+pipeline = RAGPipeline(model="gpt-4o-mini")
+results = pipeline.run(
+    target_source_dir="/path/to/target/project/src",
+    enable_maintenance=True,
+)
+
+# Save results for Stage 2 consumption
+summary_csv = pipeline.save_results(results, "data/results/stage1/myproject/")
+
+# ===== Stage 2: Generate taint specifications from RAG results =====
+from src.stage2_specification.spec_generator import generate_specifications_from_results
+
+source_yml, sink_yml, summary_yml = generate_specifications_from_results(
+    sensitivity_results=pipeline.filter_sensitive(results),
+    output_dir="data/results/stage2/myproject",
+    project="MyProject",
+)
+
+# ===== Stage 3: Run CodeQL with generated models =====
+from src.codeql.runner import CodeQLRunner
+
+runner = CodeQLRunner(db_name="ImageMagick", output_root="data/results/stage3")
+runner.run_query_sarif(
+    query_path="config/templates/cpp-lgtm-ql.txt",
+    output_path="data/results/stage3/results.sarif",
+    model_pack="config/models",
+)
+```
+
+### Working with the LangChain Chain
+
+```python
+from src.rag import RAGPipeline
+
+pipeline = RAGPipeline()
+
+# Build the chain
+chain = pipeline.build_chain(enable_maintenance=False)
+
+# Single invocation
+output = chain.invoke({"source_dir": "/path/to/project"})
+results = output["results"]
+
+# Batch: multiple projects
+outputs = chain.batch([
+    {"source_dir": "/path/to/project1"},
+    {"source_dir": "/path/to/project2"},
+])
+
+# Visualize the chain
+graph = chain.get_graph()
+print(graph.draw_ascii())
+
+# Async invocation
+results = await chain.ainvoke({"source_dir": "/path/to/project"})
+```
+
+### Legacy Doc-Based Pipeline
+
+The original documentation-based extraction is still supported:
 
 ```python
 from src.stage1_extract.extractor import extract_functions_from_docs
 from src.stage2_specification.spec_generator import generate_specifications
-from src.codeql.runner import CodeQLRunner
 
-# ===== Stage 1: Extract sensitive functions from documentation =====
+# ===== Stage 1: Extract functions from docs (legacy) =====
 summary_csv = extract_functions_from_docs(
     input_csv="data/input_docs/imagemagick_doc_input.csv",
     output_dir="data/results/stage1/imagemagick",
     model="gpt-3.5-turbo"
 )
-print(f"Stage 1 complete → {summary_csv}")
 
 # ===== Stage 2: Generate taint specifications =====
 source_yml, sink_yml, summary_yml = generate_specifications(
-    csv_path="data/results/stage1/imagemagick/vulnerable_functions_summary.csv",
+    csv_path=summary_csv,
     output_dir="data/results/stage2/imagemagick",
     project="ImageMagick",
     model="gpt-4o-mini"
 )
-
-# ===== Stage 3: Run CodeQL with the generated models =====
-runner = CodeQLRunner(
-    db_name="ImageMagick",
-    output_root="data/results/stage3/imagemagick"
-)
-runner.run_query_sarif(
-    query_path="config/templates/cpp-lgtm-ql.txt",
-    output_path="data/results/stage3/imagemagick/results.sarif",
-    model_pack="config/models",
-    additional_packs="/path/to/codeql-repo/cpp/ql/src/Mymodels"
-)
 ```
 
-### Stage-by-Stage Usage
-
-#### Stage 1: Extract Sensitive Functions
+### Knowledge Base Maintenance
 
 ```python
-from src.stage1_extract.extractor import extract_functions_from_docs
+from src.rag import KnowledgeMaintainer
 
-# Extract functions from documentation snippets
-summary_path = extract_functions_from_docs(
-    input_csv="data/input_docs/libraw_doc_input.csv",
-    output_dir="data/results/stage1/libraw",
-    model="gpt-4o-mini"                # Optional; defaults to config.LLM_MODEL
-)
-# Returns: Path to vulnerable_functions_summary.csv
-```
+maintainer = KnowledgeMaintainer(retriever=retriever, embedder=embedder)
 
-**Input CSV format** (one column):
-```csv
-content
-"LibRaw::dcraw_clear_mem clears memory allocated for raw image processing..."
-"bad_pixels() corrects dead or hot pixels in raw sensor data..."
-```
+# Process results with weighted scoring
+maint_results = maintainer.maintain(results)
 
-**Output:** `data/results/stage1/<project>/` contains:
-- `llm_response_0.txt`, `llm_response_1.txt`, ... — Raw GPT responses
-- `vulnerable_functions_summary.csv` — Aggregated function list with taint roles
+print(f"Auto-added: {len(maint_results['auto_added'])}")
+print(f"Buffered for review: {len(maint_results['buffered'])}")
+print(f"Filtered out: {len(maint_results['filtered'])}")
 
-**Note:** Raw responses are saved to disk so you can inspect GPT output or resume without re-querying.
-
-#### Stage 2: Generate Taint Specifications
-
-**Option A: GPT-based specification generation**
-
-```python
-from src.stage2_specification.spec_generator import generate_specifications
-
-source_yml, sink_yml, summary_yml = generate_specifications(
-    csv_path="data/results/stage1/imagemagick/vulnerable_functions_summary.csv",
-    output_dir="data/results/stage2/imagemagick",
-    project="ImageMagick",
-    model="gpt-4o-mini"
-)
-# Returns: (source_yml_path, sink_yml_path, summary_yml_path)
-```
-
-**Option B: Generate .ql query files from function name lists**
-
-```python
-from src.stage2_specification.ql_generator import generate_from_file
-
-generate_from_file(
-    input_file="data/function_names/libraw_func_name_final.txt",
-    output_dir="queries/libraw"
-)
-# One .ql file per function name is created
-```
-
-**Option C: Build CodeQL model YAML from CSV (template-based)**
-
-```python
-from src.codeql.yaml_builder import generate_yaml_from_csv, modify_yaml_file
-
-# Generate model YAML from a CSV with function_name + taint_role columns
-generate_yaml_from_csv(
-    csv_path="data/results/stage1/imagemagick/vulnerable_functions_summary.csv",
-    output_path="config/models/imagemagick_models.yml"
-)
-
-# Post-process: modify existing YAML (e.g., change source tags from 'local' to 'remote')
-modify_yaml_file(
-    input_path="config/models/imagemagick_source.yml",
-    output_path="config/models/imagemagick_source.modified.yml",
-    changes={"sourceModel": "local_to_remote"}
-)
-```
-
-**Option D: Generate QL predicate entries from CSV**
-
-See `codeql_queries.py` for the `print_qlpack_entries()` helper (prints `targetFunctions` predicate lines from a CSV of function names).
-
-#### Stage 3: Vulnerability Detection with CodeQL
-
-**Option A: Run a single query**
-
-```python
-from src.codeql.runner import CodeQLRunner
-
-runner = CodeQLRunner(
-    db_name="ImageMagick",            # Uses db name from CODEQL_DATABASES
-    output_root="data/results/stage3"
-)
-
-# Run query → SARIF output
-success, error = runner.run_query_sarif(
-    query_path="queries/imagemagick/AcquireQuantumMemory_source_sink.ql",
-    output_path="data/results/stage3/AcquireQuantumMemory.sarif",
-    rerun=True                        # Force re-analysis
-)
-```
-
-**Option B: Batch run all queries in a directory**
-
-```python
-from src.codeql.runner import BatchRunner
-
-runner = BatchRunner(
-    queries_root="queries/imagemagick",
-    db_name="ImageMagick",
-    output_root="data/results/stage3/imagemagick_batch"
-)
-runner.run_all(output_format="csv")   # Each .ql → .bqrs → .csv
-```
-
-**Option C: Run queries across multiple databases**
-
-```python
-import os
-from src.codeql.runner import MultiDBRunner
-from src.config import CODEQL_DATABASES
-
-# Collect all .ql files
-ql_files = []
-for root, _, files in os.walk("queries"):
-    for f in files:
-        if f.endswith('.ql'):
-            ql_files.append(os.path.join(root, f))
-
-# Run against all configured databases
-runner = MultiDBRunner(
-    queries_root="queries",
-    output_root="data/results/stage3/multi_db"
-)
-runner.run_all_databases(
-    db_names=list(CODEQL_DATABASES.values()),
-    ql_files=ql_files
-)
+# Review buffer: data/kb_buffer/buffer_review_*.csv
 ```
 
 ### Utility Functions
@@ -522,25 +452,13 @@ runner.run_all_databases(
 **CSV Operations:**
 
 ```python
-from src.utils.csv_utils import (
-    deduplicate_and_filter,
-    merge_csvs,
-    count_csv_files,
-    compute_is_present_sum
-)
+from src.utils.csv_utils import deduplicate_and_filter, merge_csvs, count_csv_files, compute_is_present_sum
 
-# Deduplicate and filter against groundtruth
 deduplicate_and_filter(
     input_csv="data/results/stage1/vulnerable_functions_summary.csv",
     output_csv="data/results/stage1/filtered_taint_functions.csv",
     groundtruth_csv="data/groundtruths/imagemagick_functions_gt.csv"
 )
-
-# Merge two CSV files
-merge_csvs("file1.csv", "file2.csv", "merged.csv")
-
-# Sum a column in a CSV
-total = compute_is_present_sum("data/results/stage3/summary_result.csv", column="is_present")
 ```
 
 **SARIF Processing:**
@@ -548,18 +466,14 @@ total = compute_is_present_sum("data/results/stage3/summary_result.csv", column=
 ```python
 from src.utils.sarif_utils import batch_process_sarif, generate_summary_csv
 
-# Process all SARIF files in a directory → per-file CSVs
 batch_process_sarif(
     sarif_dir="data/results/stage3/imagemagick",
     function_csv="data/groundtruths/imagemagick_functions_gt.csv",
     output_dir="data/results/stage3/sarif_parsed"
 )
-
-# Aggregate multiple CSVs into a summary (function × query matrix)
 generate_summary_csv(
     result_dir="data/results/stage3/sarif_parsed",
     output_path="data/results/stage3/summary.csv",
-    sort_by="total"                   # 'total' | 'max' | 'function'
 )
 ```
 
@@ -567,189 +481,90 @@ generate_summary_csv(
 
 ## Module Reference
 
-### `src/codeql/` — CodeQL Integration
+### `src/rag/` — RAG Pipeline (NEW)
 
-#### `queries.py` — QL Templates & Predicates
-
-Provides CodeQL query templates and pre-built target function predicate lists.
-
-**YAML Model Templates:**
-
-| Template | Purpose | Taint Token in Output |
-|----------|---------|----------------------|
-| `SourceModel` | Data source entry point | `"local"` |
-| `SinkModel` | Data sink exit point | `"remote-sink"` |
-| `SummaryModel` | Taint propagation through | `"taint"` |
-
-Usage:
-```python
-from src.codeql.queries import SourceModel, SinkModel, SummaryModel
-
-# Each uses {function_name} as a placeholder
-source_entry = SourceModel.format(function_name="TIFFOpen")
-# → YAML block for a sourceModel entry
-```
-
-**QL Query Templates:**
-
-| Template | Direction | Purpose |
-|----------|-----------|---------|
-| `SOURCE_SINK_SEARCH` | Bidirectional | Full taint tracking: sources → function → sinks |
-| `SOURCE_ONLY` | Downstream | Track data from function to ultimate sinks |
-| `SINK_ONLY` | Upstream | Track data from sources into the function |
-
-Each template uses `{function_name}` as a placeholder that gets substituted during `.ql` file generation.
-
-**Pre-built Target Function Predicates** (`predicate targetFunctions(string funcName) { ... }`):
-
-| Variable | Project | Functions |
-|----------|---------|-----------|
-| `imagemagick_targetFunctions` | ImageMagick | 500+ |
-| `libraw_targetFunctions` | LibRaw | 250+ |
-| `libtiff_targetFunctions` | LibTIFF | 80+ |
-| `wolfssl_targetFunctions` | WolfSSL | 200+ |
-
-These are hand-curated lists used for CodeQL queries that need explicit function targets.
-
-#### `runner.py` — Query Execution
-
-| Class | Purpose |
-|-------|---------|
-| `CodeQLRunner` | Run single `.ql` or `.qls` queries against one database |
-| `BatchRunner(CodeQLRunner)` | Run all `.ql` files in a directory |
-| `MultiDBRunner` | Run queries across multiple databases |
-
-**CodeQLRunner Methods:**
-
-```python
-runner = CodeQLRunner(db_name="ImageMagick", output_root="./results")
-
-runner.run_query_sarif(query_path, output_path,
-    model_pack=None,         # e.g., "my-models/my-cpp-model-pack"
-    additional_packs=None,   # e.g., "/path/to/Mymodels"
-    rerun=True               # Force re-analysis even if cached
-) → (success: bool, error: str | None)
-
-runner.run_query_bqrs(ql_path, bqrs_path) → (success: bool, error: str | None)
-
-runner.bqrs_to_csv(bqrs_path, csv_path)    # Convert intermediate → CSV
-```
-
-#### `yaml_builder.py` — YAML Model File Generation
-
-```python
-# Generate CodeQL model YAML from CSV
-generate_yaml_from_csv(csv_path, output_path) → str
-
-# Modify existing YAML (e.g., change sourceModel tag from 'local' to 'remote')
-modify_yaml_file(input_path, output_path, changes={"sourceModel": True})
-```
+| Module | Class/Function | Purpose |
+|--------|---------------|---------|
+| `embedder.py` | `EmbeddingModel` | Text vectorization (sentence-transformers or OpenAI) |
+| `retriever.py` | `ElasticsearchRetriever` | ES kNN vector search, index management |
+| `knowledge_base.py` | `KnowledgeBaseBuilder` | Offline KB construction: doc+code semantic extraction → abstraction → embedding → ES storage |
+| `project_parser.py` | `parse_project()` | Regex-based C/C++ function definition extraction from source |
+| `query_builder.py` | `QueryBuilder` | LLM-enhanced retrieval query: function name + summary + code snippet |
+| `sensitive_extractor.py` | `RAGSensitiveExtractor`, `SensitivityResult` | RAG-enhanced sensitivity judgment with knowledge context |
+| `knowledge_maintainer.py` | `KnowledgeMaintainer`, `CStaticComputer` | Weighted scoring S=0.4Cs+0.6Cm, tiered handling |
+| `langchain_pipeline.py` | `RAGPipeline` | LangChain `RunnableSequence` chain orchestration |
 
 ### `src/llm/` — LLM Integration
 
-#### `client.py` — OpenAI API Wrapper
+**`client.py`** — OpenAI API wrapper:
 
 ```python
 from src.llm.client import chat
 
 response = chat(
-    messages=[
-        {"role": "system", "content": "You are a security analyst."},
-        {"role": "user", "content": "Analyze this function: read_image()"}
-    ],
-    model="gpt-4o-mini",             # Optional override
-    temperature=0.2,                  # Lower = more deterministic
+    messages=[{"role": "user", "content": "Analyze this function..."}],
+    model="gpt-4o-mini",
+    temperature=0.2,
     max_tokens=1000,
-    response_format={"type": "json_object"}  # Optional: force JSON mode
+    response_format={"type": "json_object"}  # Force JSON mode
 )
-# Returns: str (response text), or "" on failure
 ```
 
-All API parameters (key, base URL, model) are read from `src/config.py` → environment variables.
+**`prompts.py`** — 10 prompt templates:
 
-#### `prompts.py` — Centralized Prompt Templates
-
-| Template | Stage | Purpose |
+| Template | Phase | Purpose |
 |----------|-------|---------|
-| `STAGE1_EXTRACT_FUNCTIONS` | 1 | Extract function names + taint roles from docs |
-| `STAGE2_TAINT_SPEC` | 2 | Generate CodeQL model specs with data-flow parameter mapping |
-| `STAGE2_EXTRACT_FUNC_NAMES` | 2 (alt) | Simple function name extraction without role classification |
-
-All templates use `{content}`, `{project}`, `{file}`, or `{func}` as format placeholders.
+| `STAGE1_EXTRACT_FUNCTIONS` | Legacy Stage 1 | Extract function names + taint roles from docs |
+| `STAGE2_TAINT_SPEC` | Stage 2 | Generate CodeQL model specs |
+| `STAGE2_EXTRACT_FUNC_NAMES` | Stage 2 (alt) | Simple function name extraction |
+| `KB_DOC_SEMANTIC_EXTRACT` | Phase 0 | Extract functional intent from dev docs |
+| `KB_CODE_SEMANTIC_EXTRACT` | Phase 0 | Extract behavioral features from code |
+| `KB_SEMANTIC_ABSTRACTION` | Phase 0 | Abstract concrete details → generic patterns |
+| `QUERY_SUMMARY_GENERATE` | Phase 1 | LLM-generated function summary for retrieval |
+| `RAG_SENSITIVITY_JUDGE` | Phase 1 | Knowledge-enhanced sensitivity classification |
 
 ### `src/stage1_extract/` — Function Extraction
 
-#### `extract_functions_from_docs(input_csv, output_dir, model="gpt-3.5-turbo")` → Path
-
-Main Stage 1 entry point. Reads document snippets from a CSV, sends each to GPT, and saves aggregated results.
-
-**Parameters:**
-- `input_csv` — CSV file with a `content` column (one document chunk per row)
-- `output_dir` — Directory for raw GPT responses + summary CSV
-- `model` — GPT model name (default: `"gpt-3.5-turbo"`)
-
-**Returns:** `Path` to the generated `vulnerable_functions_summary.csv`
-
-**Internal helpers:**
-- `_query_gpt(content, index, output_dir, model)` — Queries GPT for one snippet, saves raw response
-- `_parse_response(response_text)` — Robust JSON parsing with fallback for malformed responses
+| Function | Purpose |
+|----------|---------|
+| `extract_functions_from_docs()` | Legacy: Extract sensitive functions from documentation CSVs |
+| `extract_functions_with_rag()` | NEW: RAG-enhanced extraction from target source code |
 
 ### `src/stage2_specification/` — Specification Generation
 
-#### `generate_specifications(csv_path, output_dir, project, model="gpt-4o-mini")` → Tuple
+| Function | Purpose |
+|----------|---------|
+| `generate_specifications()` | Generate YAML specs from CSV input |
+| `generate_specifications_from_results()` | NEW: Generate YAML specs directly from `SensitivityResult` list |
+| `generate_from_file()` | Generate `.ql` query files from function name list |
 
-Generates three CodeQL model YAML files (source, sink, summary) from a CSV of functions.
+### `src/codeql/` — CodeQL Integration
 
-**Parameters:**
-- `csv_path` — CSV with `function_name` and `file_name` columns (output from Stage 1)
-- `output_dir` — Directory for the three output `.yml` files
-- `project` — Project name for prompt context (e.g., `"ImageMagick"`)
-- `model` — GPT model (default: `"gpt-4o-mini"` — needs better reasoning)
-
-**Returns:** `(source_yml_path, sink_yml_path, summary_yml_path)`
-
-#### `generate_from_file(input_file, output_dir, template=None)` — Convenience
-
-Reads function names from a text file (one per line) and generates `.ql` query files.
+| Class | Purpose |
+|-------|---------|
+| `CodeQLRunner` | Run single `.ql` or `.qls` queries |
+| `BatchRunner` | Run all `.ql` files in a directory |
+| `MultiDBRunner` | Run queries across multiple databases |
+| `generate_yaml_from_csv()` | Build YAML models from CSV |
+| `modify_yaml_file()` | Post-process YAML files |
 
 ### `src/utils/` — Shared Utilities
 
-#### `csv_utils.py`
-
-| Function | Description |
-|----------|-------------|
-| `deduplicate_and_filter(input, output, groundtruth, subset)` | Deduplicate CSV, filter to groundtruth functions only |
-| `merge_csvs(file1, file2, output, drop_duplicates)` | Concatenate two CSV files |
-| `count_csv_files(directory)` | Count CSV files recursively |
-| `compute_is_present_sum(csv_path, column)` | Sum values in a column |
-
-#### `sarif_utils.py`
-
-| Function | Description |
-|----------|-------------|
-| `load_function_names(csv_path)` | Load function→metadata mapping from CSV |
-| `process_sarif_file(sarif_path, function_data)` | Extract function matches from one SARIF |
-| `batch_process_sarif(sarif_dir, function_csv, output_dir)` | Process all SARIF files in a directory |
-| `generate_summary_csv(result_dir, output_path, sort_by)` | Build function × query presence matrix |
+| Module | Functions |
+|--------|-----------|
+| `csv_utils.py` | `deduplicate_and_filter`, `merge_csvs`, `count_csv_files`, `compute_is_present_sum` |
+| `sarif_utils.py` | `load_function_names`, `batch_process_sarif`, `generate_summary_csv` |
 
 ---
 
 ## Data Formats
 
-### Stage 1 Input: Document CSV
+### Phase 1 Output: Sensitivity Result CSV
 
 ```csv
-content
-"LibRaw::dcraw_clear_mem clears memory allocated for raw image data processing..."
-"The bad_pixels function corrects dead or hot pixels in raw sensor data..."
-```
-
-### Stage 1 Output: Functions Summary CSV
-
-```csv
-doc_index,function_name,taint_role,reason,source_text
-0,dcraw_clear_mem,Source,"Reads untrusted image data","LibRaw::dcraw_clear_mem clears memory..."
-0,bad_pixels,Inter_procedural_API,"Processes image data","bad_pixels function corrects..."
+function_name,taint_role,is_sensitive,confidence_score,reasoning
+TIFFOpen,Source,True,0.92,"Opens TIFF files, reads headers..."
+safe_adjust,None,False,0.15,"Performs arithmetic only..."
 ```
 
 ### Stage 2 Output: CodeQL Model YAML
@@ -766,35 +581,6 @@ extensions:
       extensible: sinkModel
     data:
       - ["", "", false, "TIFFClose", "", "", "Argument[*0]", "remote-sink", "manual"]
-  - addsTo:
-      pack: codeql/cpp-all
-      extensible: summaryModel
-    data:
-      - ["", "", false, "TIFFReadRGBAImage", "", "", "Argument[*0]", "ReturnValue", "taint", "manual"]
-```
-
-### Groundtruth CSV Format
-
-```csv
-function_name,file_name,cve
-AcquireQuantumMemory,MagickCore/memory.c,CVE-2016-8862
-ReadPSDChannelZip,coders/psd.c,CVE-2014-1958
-```
-
-### SARIF Result → Per-Query CSV
-
-```csv
-function_name,is_present
-AcquireQuantumMemory,1
-TIFFOpen,0
-```
-
-### Aggregated Summary CSV
-
-```csv
-function_name,query1,query2,query3,total,max
-AcquireQuantumMemory,15,8,3,26,15
-TIFFOpen,0,2,1,3,2
 ```
 
 ---
@@ -808,81 +594,60 @@ TIFFOpen,0,2,1,3,2
 | **LibTIFF** | C | TIFF image format library | 80+ |
 | **WolfSSL** | C | Embedded TLS/SSL cryptographic library | 200+ |
 
-Each supported project has:
-- Function name lists in `data/function_names/`
-- Groundtruth datasets in `data/groundtruths/`
-- Pre-built QL query files in `queries/<project>/`
-
 ---
 
 ## Troubleshooting
 
-### CodeQL Issues
+### Elasticsearch
 
-**"CodeQL CLI not found"**
+**"Cannot connect to Elasticsearch"**
 ```bash
-which codeql
-ls -la /path/to/codeql           # Verify the path
-# Update .env: CODEQL_CLI=/correct/path/to/codeql
+curl localhost:9200                 # Check if ES is running
+brew services start elasticsearch   # Start ES (macOS)
+# Or: docker run -d -p 9200:9200 elasticsearch:8.12.0
 ```
 
-**"Database not found"**
+**"ConnectionError" during retrieval — ES not installed**
 ```bash
-codeql database list              # List all known databases
-# Check that the database directory name matches CODEQL_DATABASES in config.py
+brew install elasticsearch
+pip install elasticsearch
 ```
 
-**"No .ql files found"**
+### Embedding
+
+**"No module named 'sentence_transformers'"**
 ```bash
-find queries/ -name "*.ql" | wc -l   # Should be > 0
+pip install sentence-transformers>=2.7.0
 ```
+First load will download the model (~80MB for `all-MiniLM-L6-v2`).
 
 ### LLM / GPT Issues
 
 **"API key not set"**
 ```bash
-echo $OPENAI_API_KEY              # Verify environment variable
-source .env                       # Or re-load from .env file
-export OPENAI_API_KEY="sk-xxx"    # Or set directly
+echo $OPENAI_API_KEY
+source .env
+export OPENAI_API_KEY="sk-xxx"
 ```
 
-**Rate limiting or API errors**
-- The Stage 1 extractor saves raw GPT responses to disk — you can inspect and resume
-- Use `gpt-3.5-turbo` for Stage 1 (cheaper, faster) and `gpt-4o-mini` for Stage 2 (needs more precision)
-- Consider adding `time.sleep()` between requests if hitting rate limits
+**Rate limiting** — The pipeline includes `time.sleep(0.3)` between calls. For large projects, use `gpt-3.5-turbo` (cheaper, faster) for Stage 1 and reserve `gpt-4o-mini` for higher-precision tasks.
 
-**JSON parse errors in Stage 1 output**
-- The `_parse_response()` function includes fallback logic for common format issues
-- Inspect raw responses: `data/results/stage1/<project>/llm_response_*.txt`
-- Adjust the prompt in `src/llm/prompts.py` if format compliance is consistently poor
+### CodeQL Issues
 
-### YAML Model Issues
+**"CodeQL CLI not found"** — Verify `which codeql` and update `CODEQL_CLI` in `.env`.
 
-**"CodeQL doesn't load the model"**
-- Verify YAML syntax: each data line must start with exactly `      - [`
-- Check that `pack: codeql/cpp-all` matches CodeQL's expected pack name
-- Ensure the YAML file is in CodeQL's model search path
-
-**"Wrong model classification"**
-- Use `modify_yaml_file()` to batch-fix model tags:
-```python
-from src.codeql.yaml_builder import modify_yaml_file
-modify_yaml_file(
-    "config/models/imagemagick_source.yml",
-    "config/models/imagemagick_source.modified.yml",
-    changes={"sourceModel": "local_to_remote"}
-)
-```
+**"Database not found"** — Run `codeql database list` and verify database directory matches `CODEQL_DATABASES` in `config.py`.
 
 ---
 
 ## Contributing
 
-The project follows a three-stage pipeline architecture. To add support for a new target library:
+To add support for a new target library:
 
-1. Add function name lists to `data/function_names/`
-2. Add groundtruth data (if available) to `data/groundtruths/`
-3. Add the database name mapping to `src/config.py` → `CODEQL_DATABASES`
-4. Add the project to `PROJECTS` in `src/config.py`
-5. Add target function predicates to `src/codeql/queries.py`
-6. Generate QL queries from function names via `src/stage2_specification/ql_generator.py`
+1. **Knowledge Base**: Add groundtruth CSV to `data/groundtruths/` and (optionally) doc CSV to `data/input_docs/`
+2. **Database**: Add mapping to `src/config.py` → `CODEQL_DATABASES` and `PROJECTS`
+3. **Build KB**: Run `KnowledgeBaseBuilder.build()` to populate ES index
+4. **Run RAG pipeline**: `RAGPipeline.run(target_source_dir)` for extraction
+5. **Stage 2**: `generate_specifications_from_results()` for YAML models
+6. **Stage 3**: CodeQL query execution and SARIF evaluation
+6. **Queries**: Add target function predicates to `src/codeql/queries.py` and generate `.ql` files

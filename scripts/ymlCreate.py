@@ -3,7 +3,7 @@ import csv
 from codeql_queries import SourceModel, SinkModel, SummaryModel
 
 # 定义路径
-csv_path = "/Users/mycp/PycharmProjects/pythonProject/DSFDetect/data/results/stage1/filtered/imagemagic_taint_functions.csv"
+csv_path = "/Users/mycp/PycharmProjects/pythonProject/AutoSFinder/data/results/stage1/filtered/imagemagic_taint_functions.csv"
 output_yml_path = "/Users/mycp/CodeQL/codeql-repo/codeql-main/cpp/ql/src/Mymodels/config/models/custom-models1.yml"
 
 

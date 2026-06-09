@@ -57,7 +57,7 @@ def extract_sections(file_path, target_level):
 
 
 if __name__ == '__main__':
-    sections = extract_sections('DSFDetectData/libraw_doc/API-CXX-eng.md', 3)
+    sections = extract_sections('AutoSFinderData/libraw_doc/API-CXX-eng.md', 3)
     for i, sec in enumerate(sections, 1):
         print(f"完整区块 {i}:")
         print(sec)
